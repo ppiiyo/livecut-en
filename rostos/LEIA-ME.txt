@@ -1,0 +1,17 @@
+FOTOS DE REFERÊNCIA DOS STREAMERS
+=================================
+
+Coloque 1 a 3 fotos do rosto de cada streamer na pasta com o nome do canal
+(ex.: rostos/kaicenat/foto1.jpg). Com isso, o sistema reconhece o rosto dele
+dentro de cada clipe e coloca a câmera certa na parte de cima do vídeo.
+
+Dicas:
+- Rosto de frente, bem visível (um print da própria live serve).
+- Formatos: .jpg, .png ou .webp.
+- Reinicie o clipador depois de adicionar fotos.
+
+Quando você corrige a câmera pelo botão "📷 Câmera errada" no Telegram, o rosto
+escolhido é salvo aqui automaticamente (arquivos auto_*.jpg). Ou seja: mesmo sem
+colocar fotos, cada correção ensina o sistema.
+
+Para canais da plataforma YouTube, a pasta é o @ sem o arroba (ex.: rostos/ishowspeed/).
