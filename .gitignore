@@ -1,0 +1,29 @@
+# segredos e configuração pessoal
+.env
+.env.*
+!.env.example
+config.toml
+
+# ambiente e cache
+.venv/
+__pycache__/
+*.pyc
+
+# dados gerados (buffer, clipes, log, histórico)
+data/
+*.log
+*.db
+*.mp4
+*.ts
+
+# modelos (baixados sozinhos do OpenCV Zoo na 1ª execução)
+models/
+
+# fotos de rosto dos streamers (cada um coloca as suas; ver rostos/LEIA-ME.txt)
+rostos/*/
+
+# arte de perfil pessoal (sem ela, o selo usa o logo desenhado pelo código)
+assets/avatar.png
+
+# material de divulgação (vídeos do LinkedIn), fora do projeto
+linkedin/
