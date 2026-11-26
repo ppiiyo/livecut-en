@@ -1,0 +1,85 @@
+name: Apply EN kit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download kit and apply patch
+        run: |
+          set -euo pipefail
+          git config user.name "ppiiyo"
+          git config user.email "ppiiyo@users.noreply.github.com"
+
+          # Restore placeholder-broken files from parent of last bad commit if needed
+          if grep -q PLACEHOLDER clipper/curator.py 2>/dev/null; then
+            echo "Restoring files from before PLACEHOLDER commit"
+            git show HEAD~1:clipper/curator.py > clipper/curator.py || true
+            git show HEAD~1:clipper/detector.py > clipper/detector.py || true
+            git show HEAD~1:clipper/telegram.py > clipper/telegram.py || true
+          fi
+
+          curl -sL -o /tmp/kit.zip \
+            "https://github.com/ppiiyo/livecut-ai/releases/download/v1.0.0/livecut-en-kit.zip"
+          unzip -o /tmp/kit.zip -d /tmp/kit
+          cp /tmp/kit/apply_en_patch.py .
+          cp /tmp/kit/SETUP_RU.md . || true
+          # config.toml is gitignored — write as config.en.toml example only if missing
+          if [ ! -f config.toml ]; then
+            cp /tmp/kit/config.toml config.en.toml || true
+          fi
+
+          python3 apply_en_patch.py | tee patch_out.txt
+          if ! grep -q "CRITICAL FAILURES: 0" patch_out.txt; then
+            echo "Patch reported critical failures"
+            cat patch_out.txt
+            exit 1
+          fi
+
+          # Cosmetic EN labels for telegram if still PT
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("clipper/telegram.py")
+          if not p.exists() or p.stat().st_size < 100:
+              raise SystemExit("telegram.py missing or empty")
+          t = p.read_text(encoding="utf-8")
+          repls = [
+              ('"\u2705 Analisar com IA"', '"\u2705 Analyze with AI"'),
+              ('"\U0001f5d1 Descartar"', '"\U0001f5d1 Discard"'),
+              ('"\U0001f3ac Usar o trecho inteiro (IA s\u00f3 legenda)"', '"\U0001f3ac Use full segment (AI captions only)"'),
+              ('"\U0001f4f7 C\u00e2mera errada"', '"\U0001f4f7 Wrong camera"'),
+              ('"\u26a0\ufe0f <b>REPROVADO PELA IA</b>\n"', '"\u26a0\ufe0f <b>REJECTED BY AI</b>\n"'),
+              ("' (sem IA)'", "' (no AI)'"),
+              ('"\U0001f4cb <b>Legenda pro TikTok</b> (toque para copiar):\n"', '"\U0001f4cb <b>TikTok caption</b> (tap to copy):\n"'),
+              (" · nota <b>{score}/10</b>", " · score <b>{score}/10</b>"),
+          ]
+          for a, b in repls:
+              t = t.replace(a, b)
+          p.write_text(t, encoding="utf-8")
+          PY
+
+          # Stage (never commit .env or config.toml secrets)
+          git add apply_en_patch.py SETUP_RU.md clipper/ .gitignore .env.example || true
+          git add config.en.toml 2>/dev/null || true
+          git add README.md 2>/dev/null || true
+
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+          else
+            git commit -m "feat: apply EN GTA6 pipeline patch from release kit"
+            git push origin HEAD:main
+          fi
+
+          echo "Done. Verifying curator SYSTEM language:"
+          grep -n "editor-in-chief of an English" clipper/curator.py | head -1
