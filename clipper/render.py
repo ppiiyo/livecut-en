@@ -203,7 +203,7 @@ def _headline(dec: Decision, ch: Channel) -> str:
     """Manchete da IA; sem ela (clipe antigo/sem IA), usa o gancho em letra normal."""
     if dec.headline.strip():
         return dec.headline.strip()
-    h = (dec.hook or f"{ch.name} no GTA 6").strip()
+    h = (dec.hook or f"{ch.name} in GTA 6").strip()
     return h[:1].upper() + h[1:].lower() if h.isupper() else h
 
 

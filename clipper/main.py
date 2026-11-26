@@ -38,7 +38,7 @@ log = logging.getLogger("main")
 
 def fixed_tags(streamer: str) -> list[str]:
     """TikTok aceita 5 hashtags: streamer, gta, gta6, fyp, foryou (nessa ordem)."""
-    return ["".join(c for c in streamer.lower() if c.isalnum()), "gta", "gta6", "fyp", "foryou"]
+    return ["".join(c for c in streamer.lower() if c.isalnum()), "gta6", "gta", "fyp", "shorts"]
 
 
 
@@ -74,7 +74,8 @@ def _kill_orphan_recorders() -> None:
 SPOKEN_JUNK_RE = re.compile(
     r"sorte(?:io|ar|ando|ado|ada|ados)|sortei|giveaway|ganhador|ganhadora|vencedor|pr[eê]mio|premiad|"
     r"ganhando|ganhou o|cupom|c[oó]digo promocional|link na bio|"
-    r"patrocin|publi\b|\bpix\b|se inscrev|inscreva|resgat|digit(?:a|em|e) (?:no|aí no) chat",
+    r"patrocin|publi\b|\bpix\b|se inscrev|inscreva|resgat|digit(?:a|em|e) (?:no|aí no) chat|"
+    r"\bwinner\b|\bsubscrib\w*|\buse code\b|\bpromo code\b|\bdiscount code\b|\bmerch\b|\blink in bio\b|\bhit the bell\b|\bsponsored\b",
     re.IGNORECASE,
 )
 
@@ -155,7 +156,7 @@ class App:
                     ch.slug, lambda r=rec: r.live, lambda *a, c=ch: self._on_clip_rain(c, *a),
                     self.s.clips_window, self.s.clips_min, self.s.clips_mult, self.clip_status[ch.key])))
         names = ", ".join(f"{c.name} ({c.platform})" for c in self.s.channels)
-        await self.tg.send_text(f"🤖 <b>Clipador ligado</b>\nMonitorando: {names}\nComandos: /status /clip /saldo /ajuda")
+        await self.tg.send_text(f"🤖 <b>Clipper online</b>\nMonitoring: {names}\nCommands: /status /clip /saldo /ajuda")
         log.info("Monitorando: %s", names)
         try:
             await asyncio.gather(*tasks)
@@ -434,7 +435,7 @@ class App:
                     f"👀 <b>{m.channel.name}</b> · {why}\n"
                     f"O momento começa em ~{int(peak) // 60}:{int(peak) % 60:02d} do vídeo.\n"
                     f"💬 <i>“{html.escape(said)}”</i>\n"
-                    f"<i>Analisar custa ~US$ 0,04. Descartar não gasta nada.</i>"), clip_id)
+                    f"<i>Analyzing costs ~$0.04. Discarding is free.</i>"), clip_id)
                 log.info("[%s] #%d prévia enviada, aguardando sua aprovação", m.channel.name, clip_id)
             except Exception as e:  # noqa: BLE001
                 log.error("[%s] #%d prévia falhou: %s", m.channel.name, clip_id, e)
