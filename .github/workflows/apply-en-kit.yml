@@ -13,47 +13,48 @@ jobs:
       - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Download kit and apply patch
+      - name: Restore sources and apply release kit
         run: |
           set -euo pipefail
           git config user.name "ppiiyo"
           git config user.email "ppiiyo@users.noreply.github.com"
 
-          # Restore placeholder-broken files from parent of last bad commit if needed
-          if grep -q PLACEHOLDER clipper/curator.py 2>/dev/null; then
-            echo "Restoring files from before PLACEHOLDER commit"
-            git show HEAD~1:clipper/curator.py > clipper/curator.py || true
-            git show HEAD~1:clipper/detector.py > clipper/detector.py || true
-            git show HEAD~1:clipper/telegram.py > clipper/telegram.py || true
-          fi
+          # If PLACEHOLDER broke core files, restore from upstream Teodorox tip
+          for f in clipper/curator.py clipper/detector.py clipper/telegram.py; do
+            if [ ! -s "$f" ] || grep -q PLACEHOLDER "$f" 2>/dev/null; then
+              echo "Restoring $f from Teodorox/livecut-ai"
+              curl -sL "https://raw.githubusercontent.com/Teodorox/livecut-ai/main/$f" -o "$f"
+            fi
+          done
 
           curl -sL -o /tmp/kit.zip \
             "https://github.com/ppiiyo/livecut-ai/releases/download/v1.0.0/livecut-en-kit.zip"
+          rm -rf /tmp/kit && mkdir -p /tmp/kit
           unzip -o /tmp/kit.zip -d /tmp/kit
+          ls -la /tmp/kit
           cp /tmp/kit/apply_en_patch.py .
           cp /tmp/kit/SETUP_RU.md . || true
-          # config.toml is gitignored — write as config.en.toml example only if missing
-          if [ ! -f config.toml ]; then
-            cp /tmp/kit/config.toml config.en.toml || true
-          fi
+          # Keep a non-secret config sample; config.toml stays gitignored
+          cp /tmp/kit/config.toml config.en.toml
+          if [ -f /tmp/kit/.env.example ]; then cp /tmp/kit/.env.example .env.example; fi
 
           python3 apply_en_patch.py | tee patch_out.txt
+          cat patch_out.txt
           if ! grep -q "CRITICAL FAILURES: 0" patch_out.txt; then
             echo "Patch reported critical failures"
-            cat patch_out.txt
             exit 1
           fi
 
-          # Cosmetic EN labels for telegram if still PT
           python3 - <<'PY'
           from pathlib import Path
           p = Path("clipper/telegram.py")
-          if not p.exists() or p.stat().st_size < 100:
-              raise SystemExit("telegram.py missing or empty")
           t = p.read_text(encoding="utf-8")
+          if p.stat().st_size < 100:
+              raise SystemExit("telegram.py empty")
           repls = [
               ('"\u2705 Analisar com IA"', '"\u2705 Analyze with AI"'),
               ('"\U0001f5d1 Descartar"', '"\U0001f5d1 Discard"'),
@@ -67,19 +68,20 @@ jobs:
           for a, b in repls:
               t = t.replace(a, b)
           p.write_text(t, encoding="utf-8")
+          cur = Path("clipper/curator.py").read_text(encoding="utf-8")
+          if "English-language" not in cur:
+              raise SystemExit("curator SYSTEM not English after patch")
+          print("curator EN OK")
           PY
 
-          # Stage (never commit .env or config.toml secrets)
-          git add apply_en_patch.py SETUP_RU.md clipper/ .gitignore .env.example || true
-          git add config.en.toml 2>/dev/null || true
+          git add apply_en_patch.py SETUP_RU.md config.en.toml clipper/ .gitignore .env.example || true
           git add README.md 2>/dev/null || true
 
           if git diff --cached --quiet; then
             echo "Nothing to commit"
+            git status
           else
             git commit -m "feat: apply EN GTA6 pipeline patch from release kit"
             git push origin HEAD:main
+            echo "Pushed EN patch"
           fi
-
-          echo "Done. Verifying curator SYSTEM language:"
-          grep -n "editor-in-chief of an English" clipper/curator.py | head -1
