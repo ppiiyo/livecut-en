@@ -13,48 +13,55 @@ jobs:
       - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Restore sources and apply release kit
+      - name: Reset broken files from upstream and apply kit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           git config user.name "ppiiyo"
           git config user.email "ppiiyo@users.noreply.github.com"
 
-          # If PLACEHOLDER broke core files, restore from upstream Teodorox tip
-          for f in clipper/curator.py clipper/detector.py clipper/telegram.py; do
-            if [ ! -s "$f" ] || grep -q PLACEHOLDER "$f" 2>/dev/null; then
-              echo "Restoring $f from Teodorox/livecut-ai"
-              curl -sL "https://raw.githubusercontent.com/Teodorox/livecut-ai/main/$f" -o "$f"
-            fi
+          echo "== Restore core Python modules from Teodorox/livecut-ai =="
+          for f in \
+            clipper/curator.py \
+            clipper/detector.py \
+            clipper/telegram.py \
+            clipper/main.py \
+            clipper/render.py
+          do
+            echo "fetch $f"
+            curl -fsSL "https://raw.githubusercontent.com/Teodorox/livecut-ai/main/$f" -o "$f"
+            wc -c "$f"
           done
 
-          curl -sL -o /tmp/kit.zip \
+          echo "== Download kit =="
+          curl -fsSL -o /tmp/kit.zip \
             "https://github.com/ppiiyo/livecut-ai/releases/download/v1.0.0/livecut-en-kit.zip"
-          rm -rf /tmp/kit && mkdir -p /tmp/kit
+          rm -rf /tmp/kit
+          mkdir -p /tmp/kit
           unzip -o /tmp/kit.zip -d /tmp/kit
           ls -la /tmp/kit
+
           cp /tmp/kit/apply_en_patch.py .
-          cp /tmp/kit/SETUP_RU.md . || true
-          # Keep a non-secret config sample; config.toml stays gitignored
+          cp /tmp/kit/SETUP_RU.md .
           cp /tmp/kit/config.toml config.en.toml
-          if [ -f /tmp/kit/.env.example ]; then cp /tmp/kit/.env.example .env.example; fi
+          test -f /tmp/kit/.env.example && cp /tmp/kit/.env.example .env.example
 
+          echo "== Apply patch =="
           python3 apply_en_patch.py | tee patch_out.txt
-          cat patch_out.txt
-          if ! grep -q "CRITICAL FAILURES: 0" patch_out.txt; then
-            echo "Patch reported critical failures"
-            exit 1
-          fi
+          grep "CRITICAL FAILURES: 0" patch_out.txt
 
+          echo "== Verify EN SYSTEM =="
+          grep -F "English-language" clipper/curator.py
+
+          echo "== Cosmetic EN telegram labels =="
           python3 - <<'PY'
           from pathlib import Path
           p = Path("clipper/telegram.py")
           t = p.read_text(encoding="utf-8")
-          if p.stat().st_size < 100:
-              raise SystemExit("telegram.py empty")
           repls = [
               ('"\u2705 Analisar com IA"', '"\u2705 Analyze with AI"'),
               ('"\U0001f5d1 Descartar"', '"\U0001f5d1 Discard"'),
@@ -68,20 +75,18 @@ jobs:
           for a, b in repls:
               t = t.replace(a, b)
           p.write_text(t, encoding="utf-8")
-          cur = Path("clipper/curator.py").read_text(encoding="utf-8")
-          if "English-language" not in cur:
-              raise SystemExit("curator SYSTEM not English after patch")
-          print("curator EN OK")
+          print("telegram labels updated, size", p.stat().st_size)
           PY
 
-          git add apply_en_patch.py SETUP_RU.md config.en.toml clipper/ .gitignore .env.example || true
+          git add apply_en_patch.py SETUP_RU.md config.en.toml clipper/ .gitignore .env.example
           git add README.md 2>/dev/null || true
 
           if git diff --cached --quiet; then
-            echo "Nothing to commit"
+            echo "Nothing staged"
             git status
-          else
-            git commit -m "feat: apply EN GTA6 pipeline patch from release kit"
-            git push origin HEAD:main
-            echo "Pushed EN patch"
+            exit 1
           fi
+
+          git commit -m "feat: apply EN GTA6 pipeline patch from release kit"
+          git push origin HEAD:main
+          echo "PUSHED OK"
