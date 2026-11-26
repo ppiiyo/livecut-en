@@ -24,7 +24,6 @@ jobs:
           git config user.name "ppiiyo"
           git config user.email "ppiiyo@users.noreply.github.com"
 
-          echo "== Restore core Python modules from Teodorox/livecut-ai =="
           for f in \
             clipper/curator.py \
             clipper/detector.py \
@@ -32,32 +31,25 @@ jobs:
             clipper/main.py \
             clipper/render.py
           do
-            echo "fetch $f"
             curl -fsSL "https://raw.githubusercontent.com/Teodorox/livecut-ai/main/$f" -o "$f"
             wc -c "$f"
           done
 
-          echo "== Download kit =="
           curl -fsSL -o /tmp/kit.zip \
             "https://github.com/ppiiyo/livecut-ai/releases/download/v1.0.0/livecut-en-kit.zip"
-          rm -rf /tmp/kit
-          mkdir -p /tmp/kit
+          rm -rf /tmp/kit && mkdir -p /tmp/kit
           unzip -o /tmp/kit.zip -d /tmp/kit
-          ls -la /tmp/kit
 
           cp /tmp/kit/apply_en_patch.py .
           cp /tmp/kit/SETUP_RU.md .
           cp /tmp/kit/config.toml config.en.toml
           test -f /tmp/kit/.env.example && cp /tmp/kit/.env.example .env.example
 
-          echo "== Apply patch =="
           python3 apply_en_patch.py | tee patch_out.txt
-          grep "CRITICAL FAILURES: 0" patch_out.txt
+          grep -E "critical fail: 0|CRITICAL FAILURES: 0" patch_out.txt
 
-          echo "== Verify EN SYSTEM =="
           grep -F "English-language" clipper/curator.py
 
-          echo "== Cosmetic EN telegram labels =="
           python3 - <<'PY'
           from pathlib import Path
           p = Path("clipper/telegram.py")
@@ -75,7 +67,7 @@ jobs:
           for a, b in repls:
               t = t.replace(a, b)
           p.write_text(t, encoding="utf-8")
-          print("telegram labels updated, size", p.stat().st_size)
+          print("telegram size", p.stat().st_size)
           PY
 
           git add apply_en_patch.py SETUP_RU.md config.en.toml clipper/ .gitignore .env.example
