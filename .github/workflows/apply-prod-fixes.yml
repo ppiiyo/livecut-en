@@ -1,0 +1,180 @@
+name: Apply prod fixes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Apply production patches
+        run: |
+          set -euo pipefail
+          git config user.name ppiiyo
+          git config user.email ppiiyo@users.noreply.github.com
+          python3 <<'PY'
+          from pathlib import Path
+
+          # --- db.py: KV helpers ---
+          p = Path("clipper/db.py")
+          t = p.read_text(encoding="utf-8")
+          if "def telegram_offset_get" not in t:
+              t = t.rstrip() + "\n\n" + '''
+def kv_get(key: str, default: str | None = None) -> str | None:
+    with _lock:
+        row = _conn.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def kv_set(key: str, value: str) -> None:
+    with _lock:
+        _conn.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?, ?)", (key, value))
+        _conn.commit()
+
+
+def telegram_offset_get() -> int:
+    try:
+        return int(kv_get("telegram_offset", "0") or "0")
+    except ValueError:
+        return 0
+
+
+def telegram_offset_set(offset: int) -> None:
+    kv_set("telegram_offset", str(int(offset)))
+
+
+def youtube_quota_add(units: int) -> int:
+    """Accumulate YouTube Data API units used today (UTC day). Returns new total."""
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    key = f"yt_quota_{day}"
+    with _lock:
+        row = _conn.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+        total = int(row[0]) if row else 0
+        total += int(units)
+        _conn.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?, ?)", (key, str(total)))
+        _conn.commit()
+    return total
+
+
+def youtube_quota_today() -> int:
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    try:
+        return int(kv_get(f"yt_quota_{day}", "0") or "0")
+    except ValueError:
+        return 0
+'''.lstrip()
+              p.write_text(t + ("" if t.endswith("\n") else "\n"), encoding="utf-8")
+              print("db.py patched")
+          else:
+              print("db.py already patched")
+
+          # --- recorder: ffmpeg timeout ---
+          p = Path("clipper/recorder.py")
+          t = p.read_text(encoding="utf-8")
+          if "timeout=120" not in t:
+              t = t.replace(
+                  "capture_output=True, creationflags=NO_WINDOW,\n        )",
+                  "capture_output=True, creationflags=NO_WINDOW, timeout=120,\n        )",
+              )
+              # wrap cut with TimeoutExpired if not present
+              if "TimeoutExpired" not in t:
+                  t = t.replace(
+                      "        r = subprocess.run(\n            [FFMPEG, \"-hide_banner\", \"-loglevel\", \"error\", \"-y\", \"-f\", \"concat\", \"-safe\", \"0\",\n             \"-i\", str(lst), \"-c\", \"copy\", \"-avoid_negative_ts\", \"make_zero\", str(out)],\n            capture_output=True, creationflags=NO_WINDOW, timeout=120,\n        )\n        lst.unlink(missing_ok=True)\n        if r.returncode != 0 or not out.exists():",
+                      "        try:\n            r = subprocess.run(\n                [FFMPEG, \"-hide_banner\", \"-loglevel\", \"error\", \"-y\", \"-f\", \"concat\", \"-safe\", \"0\",\n                 \"-i\", str(lst), \"-c\", \"copy\", \"-avoid_negative_ts\", \"make_zero\", str(out)],\n                capture_output=True, creationflags=NO_WINDOW, timeout=120,\n            )\n        except subprocess.TimeoutExpired:\n            log.error(\"[%s] timeout no corte ffmpeg (>120s)\", self.ch.name)\n            lst.unlink(missing_ok=True)\n            return None\n        lst.unlink(missing_ok=True)\n        if r.returncode != 0 or not out.exists():",
+                  )
+              p.write_text(t, encoding="utf-8")
+              print("recorder.py patched")
+          else:
+              print("recorder.py already has timeout")
+
+          # --- render: timeout + 1800k pass ---
+          p = Path("clipper/render.py")
+          t = p.read_text(encoding="utf-8")
+          if "timeout=300" not in t:
+              t = t.replace('for vbit in ("4500k", "3000k"):', 'for vbit in ("4500k", "3000k", "1800k"):')
+              t = t.replace(
+                  "r = subprocess.run(base + v + audio, cwd=work, capture_output=True, creationflags=NO_WINDOW)\n            if r.returncode == 0:",
+                  "try:\n                r = subprocess.run(base + v + audio, cwd=work, capture_output=True, creationflags=NO_WINDOW, timeout=300)\n            except subprocess.TimeoutExpired:\n                log.warning(\"encoder %s timeout (>300s)\", v[1])\n                continue\n            if r.returncode == 0:",
+              )
+              p.write_text(t, encoding="utf-8")
+              print("render.py patched")
+          else:
+              print("render.py already patched")
+
+          # --- telegram: safe json, caption, size, offset ---
+          p = Path("clipper/telegram.py")
+          t = p.read_text(encoding="utf-8")
+          if "invalid JSON" not in t:
+              t = t.replace(
+                  "        j = r.json()\n        if not j.get(\"ok\"):\n            raise RuntimeError(f\"Telegram {method}: {j.get('description')}\")\n        return j[\"result\"]",
+                  "        try:\n            j = r.json()\n        except Exception as e:  # noqa: BLE001\n            raise RuntimeError(f\"Telegram {method}: invalid JSON ({r.status_code}): {r.text[:200]}\") from e\n        if not isinstance(j, dict) or not j.get(\"ok\"):\n            desc = j.get(\"description\") if isinstance(j, dict) else r.text[:200]\n            raise RuntimeError(f\"Telegram {method}: {desc}\")\n        return j[\"result\"]",
+              )
+          t = t.replace('"caption": caption, "parse_mode": "HTML",
+                               "supports_streaming": "true"', '"caption": caption[:1024], "parse_mode": "HTML",
+                               "supports_streaming": "true"')
+          if "size_mb = path.stat()" not in t:
+              t = t.replace(
+                  "        video = path.read_bytes()\n        vw, vh = _dims(path)\n        for attempt in range(3):\n            try:\n                await self._call(\n                    \"sendVideo\",\n                    data={\"chat_id\": self.chat_id, \"caption\": caption, \"parse_mode\": \"HTML\",\n                          \"supports_streaming\": \"true\", \"width\": str(vw), \"height\": str(vh),\n                          \"duration\": str(int(duration)), \"reply_markup\": json.dumps(markup)},\n                    files={\"video\": (path.name, video, \"video/mp4\")},\n                    timeout=httpx.Timeout(900, connect=30),\n                )\n                return",
+                  "        size_mb = path.stat().st_size / 1e6\n        if size_mb > 49.5:\n            log.warning(\"clip %.1fMB > Telegram soft limit; envio pode falhar\", size_mb)\n        video = path.read_bytes()\n        vw, vh = _dims(path)\n        cap = caption[:1024]\n        method = \"sendDocument\" if size_mb > 49.5 else \"sendVideo\"\n        file_key = \"document\" if method == \"sendDocument\" else \"video\"\n        for attempt in range(3):\n            try:\n                data = {\"chat_id\": self.chat_id, \"caption\": cap, \"parse_mode\": \"HTML\",\n                        \"reply_markup\": json.dumps(markup)}\n                if method == \"sendVideo\":\n                    data.update({\"supports_streaming\": \"true\", \"width\": str(vw), \"height\": str(vh),\n                                 \"duration\": str(int(duration))})\n                await self._call(\n                    method,\n                    data=data,\n                    files={file_key: (path.name, video, \"video/mp4\")},\n                    timeout=httpx.Timeout(900, connect=30),\n                )\n                return",
+              )
+          if "telegram_offset_get" not in t:
+              t = t.replace(
+                  "        offset = 0\n        while True:\n            try:\n                updates = await self._call(\"getUpdates\", data={\"offset\": offset, \"timeout\": 50},\n                                           timeout=httpx.Timeout(70))\n            except Exception as e:  # noqa: BLE001\n                log.warning(\"getUpdates: %s\", e)\n                await asyncio.sleep(5)\n                continue\n            for u in updates:\n                offset = u[\"update_id\"] + 1\n                try:\n                    await self._handle(u)\n                except Exception as e:  # noqa: BLE001\n                    log.exception(\"erro tratando update: %s\", e)",
+                  "        from .db import telegram_offset_get, telegram_offset_set\n        offset = telegram_offset_get()\n        while True:\n            try:\n                updates = await self._call(\"getUpdates\", data={\"offset\": offset, \"timeout\": 50},\n                                           timeout=httpx.Timeout(70))\n            except Exception as e:  # noqa: BLE001\n                log.warning(\"getUpdates: %s\", e)\n                await asyncio.sleep(5)\n                continue\n            for u in updates:\n                offset = u[\"update_id\"] + 1\n                telegram_offset_set(offset)\n                try:\n                    await self._handle(u)\n                except Exception as e:  # noqa: BLE001\n                    log.exception(\"erro tratando update: %s\", e)",
+              )
+          if "Hard truncate" not in t and "if len(text) > 1024" not in t:
+              t = t.replace(
+                  "    if len(reason) > 220:\n        reason = reason[:217] + \"...\"\n    return (\n        f\"{status}🎬 <b>{e(channel)}</b> · score <b>{score}/10</b>{'' if ai_ok else ' (no AI)'}\"\n        f\"{f' · 💰 US$ {cost:.3f}' if cost else ''}\n\"\n        f\"<i>{e(reason)}</i>\n\n\"\n        f\"📋 <b>Caption for TikTok / Shorts</b> (tap to copy):\n\"\n        f\"<code>{e(post[:400])}\n\n{e(tag_line)}</code>\"\n    )",
+                  "    if len(reason) > 180:\n        reason = reason[:177] + \"...\"\n    post = post[:280]\n    text = (\n        f\"{status}🎬 <b>{e(channel)}</b> · score <b>{score}/10</b>{'' if ai_ok else ' (no AI)'}\"\n        f\"{f' · 💰 US$ {cost:.3f}' if cost else ''}\n\"\n        f\"<i>{e(reason)}</i>\n\n\"\n        f\"📋 <b>Caption for TikTok / Shorts</b> (tap to copy):\n\"\n        f\"<code>{e(post)}\n\n{e(tag_line)}</code>\"\n    )\n    if len(text) > 1024:\n        text = text[:1021] + \"...\"\n    return text",
+              )
+          p.write_text(t, encoding="utf-8")
+          print("telegram.py patched")
+
+          # --- youtube safe json + sqlite quota ---
+          p = Path("clipper/youtube.py")
+          t = p.read_text(encoding="utf-8")
+          if "youtube_quota_add" not in t:
+              t = t.replace(
+                  "    async def _get(self, path: str, **params) -> dict:\n        _spend(COST.get(path, 1))\n        r = await self.client.get(f\"{API}/{path}\", params={**params, \"key\": self.key})\n        j = r.json()\n        if r.status_code != 200:\n            err = j.get(\"error\", {})\n            reasons = {e.get(\"reason\") for e in err.get(\"errors\", [])}\n            if r.status_code == 403 and reasons & {\"quotaExceeded\", \"dailyLimitExceeded\", \"rateLimitExceeded\"}:\n                raise QuotaExceeded(err.get(\"message\", \"cota excedida\"))\n            raise RuntimeError(f\"YouTube API {path}: {err.get('message', r.status_code)}\")\n        return j",
+                  "    async def _get(self, path: str, **params) -> dict:\n        units = COST.get(path, 1)\n        _spend(units)\n        try:\n            from .db import youtube_quota_add\n            youtube_quota_add(units)\n        except Exception:  # noqa: BLE001\n            pass\n        r = await self.client.get(f\"{API}/{path}\", params={**params, \"key\": self.key})\n        try:\n            j = r.json() if r.content else {}\n        except Exception as e:  # noqa: BLE001\n            raise RuntimeError(f\"YouTube API {path}: invalid JSON ({r.status_code})\") from e\n        if not isinstance(j, dict):\n            j = {}\n        if r.status_code != 200:\n            err = j.get(\"error\", {}) if isinstance(j, dict) else {}\n            reasons = {e.get(\"reason\") for e in err.get(\"errors\", [])}\n            if r.status_code == 403 and reasons & {\"quotaExceeded\", \"dailyLimitExceeded\", \"rateLimitExceeded\"}:\n                raise QuotaExceeded(err.get(\"message\", \"cota excedida\"))\n            raise RuntimeError(f\"YouTube API {path}: {err.get('message', r.status_code)}\")\n        return j",
+              )
+              p.write_text(t, encoding="utf-8")
+              print("youtube.py patched")
+          else:
+              print("youtube.py already patched")
+
+          # --- main timeouts ---
+          p = Path("clipper/main.py")
+          t = p.read_text(encoding="utf-8")
+          t2 = t.replace(
+              'if subprocess.run(base + v + ["-pix_fmt", "yuv420p"] + tail, capture_output=True,\n                          creationflags=NO_WINDOW).returncode == 0:',
+              'if subprocess.run(base + v + ["-pix_fmt", "yuv420p"] + tail, capture_output=True,\n                          creationflags=NO_WINDOW, timeout=120).returncode == 0:',
+          )
+          t2 = t2.replace(
+              'r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],\n                       capture_output=True, text=True, creationflags=NO_WINDOW)',
+              'r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],\n                       capture_output=True, text=True, creationflags=NO_WINDOW, timeout=30)',
+          )
+          if t2 != t:
+              p.write_text(t2, encoding="utf-8")
+              print("main.py timeouts patched")
+          else:
+              print("main.py timeouts already present or pattern missed")
+          PY
+
+          git add clipper tests .github || true
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+          else
+            git commit -m "fix: production hardening (ffmpeg timeout, telegram limits, safe JSON, SQLite offset/quota)"
+            git push origin HEAD:main
+            echo PUSHED
+          fi
